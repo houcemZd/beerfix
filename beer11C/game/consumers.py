@@ -480,8 +480,7 @@ class GameConsumer(AsyncWebsocketConsumer):
             await self._send_error("Terminez toutes les étapes avant de confirmer.")
             return
 
-        if ps.turn_phase != PlayerSession.PHASE_WEEK_READY:
-            await self._mark_week_ready_flag()
+        await self._mark_week_ready_flag()
         await self._broadcast_week_ready_status()
 
         if await self._all_week_ready():
