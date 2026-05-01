@@ -132,7 +132,7 @@ class GameConsumer(AsyncWebsocketConsumer):
         phase = ps.turn_phase
 
         if ps.role == 'customer':
-            if phase == PlayerSession.PHASE_DONE:
+            if phase in (PlayerSession.PHASE_DONE, PlayerSession.PHASE_WEEK_READY):
                 # Customer already submitted — show submitted state + week-ready
                 await self.send(text_data=json.dumps({
                     'type':     'phase_done',
@@ -206,7 +206,7 @@ class GameConsumer(AsyncWebsocketConsumer):
                 'outgoing_orders': state.get('outgoing_orders', []),
             }))
 
-        elif phase == PlayerSession.PHASE_DONE:
+        elif phase in (PlayerSession.PHASE_DONE, PlayerSession.PHASE_WEEK_READY):
             # They already submitted — show done panel + week-ready button
             await self.send(text_data=json.dumps({
                 'type':         'phase_done',
@@ -476,11 +476,12 @@ class GameConsumer(AsyncWebsocketConsumer):
     async def _handle_week_ready(self):
         """Player filled their weekly form and clicked 'Prêt pour semaine suivante'."""
         ps = await self._get_player_session()
-        if ps.turn_phase != PlayerSession.PHASE_DONE:
+        if ps.turn_phase not in (PlayerSession.PHASE_DONE, PlayerSession.PHASE_WEEK_READY):
             await self._send_error("Terminez toutes les étapes avant de confirmer.")
             return
 
-        await self._mark_week_ready_flag()
+        if ps.turn_phase != PlayerSession.PHASE_WEEK_READY:
+            await self._mark_week_ready_flag()
         await self._broadcast_week_ready_status()
 
         if await self._all_week_ready():
@@ -911,7 +912,7 @@ class GameConsumer(AsyncWebsocketConsumer):
 
     @database_sync_to_async
     def _all_phase_done(self):
-        """All PlayerSessions (including customer) at PHASE_DONE."""
+        """All PlayerSessions (including customer) at PHASE_DONE or PHASE_WEEK_READY."""
         required = set(
             GameSession.objects.get(id=self.session_id)
             .player_sessions.values_list('role', flat=True)
@@ -921,7 +922,7 @@ class GameConsumer(AsyncWebsocketConsumer):
         done = set(
             PlayerSession.objects.filter(
                 game_session_id=self.session_id,
-                turn_phase=PlayerSession.PHASE_DONE,
+                turn_phase__in=[PlayerSession.PHASE_DONE, PlayerSession.PHASE_WEEK_READY],
             ).values_list('role', flat=True)
         )
         return required <= done
@@ -947,19 +948,17 @@ class GameConsumer(AsyncWebsocketConsumer):
     @database_sync_to_async
     def _mark_week_ready_flag(self):
         """
-        We reuse the GameSession.submitted_roles field to track who clicked
-        'Prêt pour semaine suivante'. At phase_done we mark submitted; here
-        we just need to know everyone is in PHASE_DONE (already true by guard).
-        No extra field needed — _all_week_ready just checks all are PHASE_DONE
-        AND have clicked (we flip them to a new sentinel via pending_order==-1).
+        Mark this player as ready for the next week by setting their
+        turn_phase to PHASE_WEEK_READY. This preserves pending_order so
+        the correct order quantity is recorded when the week closes.
         """
         PlayerSession.objects.filter(
             token=self.token
-        ).update(pending_order=-1)   # sentinel: -1 = week_ready clicked
+        ).update(turn_phase=PlayerSession.PHASE_WEEK_READY)
 
     @database_sync_to_async
     def _all_week_ready(self):
-        """All connected PlayerSessions have clicked week_ready (pending_order==-1)."""
+        """All PlayerSessions have clicked week_ready (turn_phase==PHASE_WEEK_READY)."""
         required = set(
             GameSession.objects.get(id=self.session_id)
             .player_sessions.values_list('role', flat=True)
@@ -969,7 +968,7 @@ class GameConsumer(AsyncWebsocketConsumer):
         ready = set(
             PlayerSession.objects.filter(
                 game_session_id=self.session_id,
-                pending_order=-1,
+                turn_phase=PlayerSession.PHASE_WEEK_READY,
             ).values_list('role', flat=True)
         )
         return required <= ready
@@ -979,7 +978,7 @@ class GameConsumer(AsyncWebsocketConsumer):
         ready_roles = await database_sync_to_async(
             lambda: list(PlayerSession.objects.filter(
                 game_session_id=self.session_id,
-                pending_order=-1,
+                turn_phase=PlayerSession.PHASE_WEEK_READY,
             ).values_list('role', flat=True))
         )()
         total = await database_sync_to_async(
